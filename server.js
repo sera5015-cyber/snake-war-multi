@@ -905,6 +905,8 @@ function handleDev(ws, msg) {
     });
   } else if (msg.cmd === 'clearFood') {
     room.food.length = 0;
+  } else if (msg.cmd === 'count') {
+    wsSend(ws, { t: 'dev', ok: true, cmd: 'count', food: room.food.length, snakes: room.snakes.size, tick: room.tick, every: room.every });
   } else if (msg.cmd === 'bots') {
     room.botsEnabled = !!msg.on;
     ensureBots(room);

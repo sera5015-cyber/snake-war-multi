@@ -73,6 +73,10 @@ class Client {
         try { d = JSON.parse(String(raw)); } catch (e) { return; }
         if (d.t === 'welcome') { this.welcome = d; clearTimeout(t); resolve(this); }
         else if (d.t === 's') { this.snaps.push(d); if (this.snaps.length > 400) this.snaps.shift(); }
+        else if (d.t === 'dev') {
+          this.lastDev = d;
+          if (this.devWaiter) { const w = this.devWaiter; this.devWaiter = null; w(d); }
+        }
         else if (d.t === 'err') { this.errMsg = d.msg; clearTimeout(t); reject(new Error(d.msg)); }
       });
       ws.on('error', (e) => { clearTimeout(t); reject(e); });
@@ -108,6 +112,15 @@ class Client {
   close() {
     clearInterval(this.inputTimer);
     try { if (this.ws) this.ws.close(); } catch (e) { /* 무시 */ }
+  }
+
+  // 테스트 전용 dev 명령 응답 요청
+  dev(cmd, extra) {
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error('dev ' + cmd + ' 응답 없음')), 2500);
+      this.devWaiter = (d) => { clearTimeout(t); resolve(d); };
+      this.send(Object.assign({ t: 'dev', cmd }, extra || {}));
+    });
   }
 }
 
@@ -265,6 +278,7 @@ async function run() {
     const bLen = B.own().ln;
     // B의 몸통(머리 뒤쪽) 위에 A를 배치 → 다음 틱에 몸통 충돌
     const targetX = bHead[0] - Math.round((bLen - 2) * 11);
+    const foodBefore = (await A.dev('count')).food;   // 사망 직전 먹이 수
     const deaths = [];
     const watchA = setInterval(() => {
       const o = A.own();
@@ -278,6 +292,10 @@ async function run() {
     check('1초 부활 대기값 전달', deaths[0] && deaths[0].dp > 0 && deaths[0].dp <= 1200, 'dp=' + (deaths[0] && deaths[0].dp) + 'ms');
     const deathAt = deaths[0].at;
     check('B는 살아 있음', B.own().al !== 0, 'B alive=' + B.own().al);
+
+    // 죽은 뱀 자리에 대량 먹이가 생기는지 (사망 직후 방의 먹이 개수 비교)
+    const foodAfter = (await A.dev('count')).food;
+    check('사망한 뱀 자리에 먹이 생성', foodAfter - foodBefore >= 3, foodBefore + ' → ' + foodAfter + '개');
 
     await waitUntil(() => A.own() && A.own().al !== 0, 3000, 'A 자동 부활');
     const reviveMs = Date.now() - deathAt;
