@@ -1,0 +1,20 @@
+{
+  "name": "snake-war-multi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "스네이크워 멀티플레이 - 같은 방 코드로 접속해 실시간 대결하는 수업용 웹게임 (Node http + ws 단일 서버)",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/selftest.js && node test/client.test.js",
+    "test:server": "node test/selftest.js",
+    "test:client": "node test/client.test.js",
+    "loadtest": "node test/loadtest.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
