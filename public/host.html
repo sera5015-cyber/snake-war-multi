@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="theme-color" content="#05070f" />
+<meta name="description" content="스네이크워 멀티플레이 진행자(관전) 화면 - 아레나 전체와 실시간 순위, 접속 QR을 프로젝터에 띄웁니다" />
+<title>스네이크워 · 진행자 화면</title>
+<style>
+  :root{
+    --bg:#04070e;
+    --panel:rgba(11,18,31,.92);
+    --line:rgba(90,240,220,.20);
+    --mint:#46f5cf;
+    --txt:#e8f7f4;
+    --muted:#8ea6ba;
+    --font:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--txt);font-family:var(--font);}
+  body{user-select:none;-webkit-user-select:none;}
+
+  #app{
+    display:grid;height:100vh;height:100dvh;padding:12px 16px;gap:10px;
+    grid-template-columns:minmax(0,1fr) clamp(250px,21vw,360px);
+    grid-template-rows:auto minmax(0,1fr) auto;
+    background:
+      radial-gradient(1100px 620px at 20% 0%,rgba(70,245,207,.07),transparent 62%),
+      radial-gradient(900px 600px at 92% 100%,rgba(139,92,246,.10),transparent 60%),
+      #04070e;
+  }
+
+  /* ---------------- 헤더 ---------------- */
+  header{grid-column:1/-1;display:flex;align-items:center;gap:18px;min-width:0;}
+  .brand{min-width:0;}
+  .brand .tag{
+    display:inline-block;font-size:clamp(9px,.72vw,12px);font-weight:800;letter-spacing:1.6px;
+    color:#7dffcd;border:1px solid rgba(125,255,205,.30);background:rgba(125,255,205,.08);
+    padding:3px 9px;border-radius:999px;
+  }
+  .brand h1{
+    margin:4px 0 0;font-size:clamp(20px,2.1vw,32px);font-weight:900;letter-spacing:1.4px;line-height:1;
+    background:linear-gradient(100deg,#7dffcd 0%,#46f5cf 40%,#6ee7ff 66%,#a97bff 100%);
+    -webkit-background-clip:text;background-clip:text;color:transparent;white-space:nowrap;
+  }
+  .brand h1 span{
+    font-size:.42em;letter-spacing:.34em;color:#9fb9c9;-webkit-text-fill-color:#9fb9c9;font-weight:700;margin-left:10px;
+  }
+
+  .roomBox{
+    display:flex;flex-direction:column;align-items:flex-start;gap:1px;
+    padding:6px 16px;border-radius:14px;white-space:nowrap;
+    border:1px solid rgba(70,245,207,.38);background:rgba(70,245,207,.09);
+    box-shadow:inset 0 0 22px rgba(70,245,207,.10);
+  }
+  .roomBox .lbl{font-size:clamp(9px,.7vw,11px);font-weight:800;letter-spacing:1.4px;color:#7dffcd;}
+  .roomBox b{font-size:clamp(20px,2.2vw,32px);font-weight:900;line-height:1.1;color:#eafff9;}
+
+  .stats{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:nowrap;}
+  .stat{
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    min-width:clamp(58px,5.4vw,92px);padding:6px 10px;border-radius:12px;
+    border:1px solid rgba(255,255,255,.10);background:rgba(8,14,24,.65);
+  }
+  .stat b{font-size:clamp(16px,1.6vw,26px);font-weight:900;font-variant-numeric:tabular-nums;color:#eafff9;line-height:1.1;}
+  .stat span{font-size:clamp(9px,.65vw,11px);font-weight:700;letter-spacing:.8px;color:#7d95a6;}
+  .stat.round b{color:#ffd166;}
+  .conn{
+    display:flex;align-items:center;gap:7px;padding:7px 12px;border-radius:999px;
+    border:1px solid rgba(255,255,255,.10);background:rgba(8,14,24,.65);
+    font-size:clamp(10px,.75vw,12px);font-weight:800;color:#a9c1cc;white-space:nowrap;
+  }
+  .conn i{width:9px;height:9px;border-radius:50%;background:#6f8899;box-shadow:0 0 8px currentColor;}
+  .conn.on i{background:#7dffcd;box-shadow:0 0 12px rgba(125,255,205,.9);}
+  .conn.on{color:#c9fff2;border-color:rgba(70,245,207,.35);}
+  .conn.off i{background:#ff8fa3;box-shadow:0 0 12px rgba(255,90,114,.9);}
+  .conn.off{color:#ffc2cf;border-color:rgba(255,90,114,.4);}
+
+  /* ---------------- 아레나 ---------------- */
+  #stage{
+    position:relative;min-height:0;min-width:0;border-radius:20px;overflow:hidden;
+    border:1px solid var(--line);background:#050810;
+    box-shadow:0 22px 60px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.04);
+  }
+  #arena{display:block;width:100%;height:100%;}
+  .emptyHint{
+    position:absolute;left:50%;bottom:16px;transform:translateX(-50%);
+    max-width:92%;padding:9px 16px;border-radius:999px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+    font-size:clamp(11px,.9vw,14px);font-weight:800;letter-spacing:.2px;color:#bfe9e2;
+    background:rgba(6,14,24,.78);border:1px solid rgba(70,245,207,.28);
+    opacity:0;transition:opacity .3s;pointer-events:none;
+  }
+  .emptyHint.on{opacity:1;}
+  .banner{
+    position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.92);
+    padding:14px 30px;border-radius:18px;white-space:nowrap;
+    font-size:clamp(18px,2.6vw,40px);font-weight:900;letter-spacing:2px;color:#eafff9;
+    background:rgba(8,26,24,.82);border:1px solid rgba(70,245,207,.5);
+    box-shadow:0 18px 60px rgba(0,0,0,.6),inset 0 0 30px rgba(70,245,207,.12);
+    opacity:0;transition:opacity .3s,transform .3s;pointer-events:none;
+  }
+  .banner.on{opacity:1;transform:translate(-50%,-50%) scale(1);}
+  .banner.warn{background:rgba(36,10,16,.86);border-color:rgba(255,90,114,.55);}
+
+  /* ---------------- 오른쪽 패널 ---------------- */
+  aside{display:flex;flex-direction:column;gap:10px;min-height:0;min-width:0;}
+  .card{
+    background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:12px 14px;
+    box-shadow:0 16px 40px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.04);
+  }
+  .cardTitle{
+    margin:0 0 8px;font-size:clamp(10px,.75vw,12px);font-weight:900;letter-spacing:1.6px;color:#7d95a6;
+  }
+  .qrCard{text-align:center;}
+  .qrFrame{
+    background:#fff;border-radius:12px;padding:8px;display:block;
+    box-shadow:0 0 0 1px rgba(70,245,207,.35),0 0 26px rgba(70,245,207,.16);
+  }
+  #qrImg{display:block;width:100%;height:auto;border-radius:4px;}
+  .qrRoom{margin:9px 0 2px;font-size:clamp(12px,1vw,15px);font-weight:800;color:#cfe6ea;}
+  .qrRoom b{color:#7dffcd;font-size:1.18em;}
+  .qrUrl{margin:0;font-size:clamp(9px,.68vw,11.5px);color:#7f9aae;word-break:break-all;line-height:1.35;}
+
+  .boardCard{display:flex;flex-direction:column;min-height:0;flex:1;}
+  .board{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;}
+  .brow{
+    display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:10px;
+    background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.06);
+    font-size:clamp(12px,1vw,17px);
+  }
+  .brow .r{width:1.5em;text-align:center;font-weight:900;color:#8aa3b5;font-variant-numeric:tabular-nums;}
+  .brow .dot{width:10px;height:10px;border-radius:50%;flex:0 0 10px;box-shadow:0 0 10px currentColor;}
+  .brow .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:800;color:#e6f4f1;}
+  .brow .s{font-weight:900;font-variant-numeric:tabular-nums;color:#dff6f1;}
+  .brow.first{background:rgba(255,209,102,.12);border-color:rgba(255,209,102,.4);}
+  .brow.first .r{color:#ffd166;}
+  .brow.empty{justify-content:center;color:#6f8899;font-weight:700;background:transparent;border-style:dashed;}
+  .boardFoot{margin:8px 2px 0;font-size:clamp(9px,.7vw,12px);font-weight:700;color:#7f9aae;line-height:1.4;}
+
+  /* ---------------- 하단 컨트롤 ---------------- */
+  footer{grid-column:1/-1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}
+  .ctrl{display:flex;gap:8px;align-items:center;}
+  .btn{
+    border:1px solid rgba(70,245,207,.32);background:rgba(70,245,207,.09);color:var(--txt);
+    font-family:inherit;font-weight:800;font-size:clamp(12px,.95vw,16px);
+    padding:11px 18px;border-radius:13px;cursor:pointer;transition:.15s ease;white-space:nowrap;
+  }
+  .btn:hover{background:rgba(70,245,207,.17);}
+  .btn:active{transform:translateY(1px);}
+  .btn.primary{
+    background:linear-gradient(135deg,#46f5cf,#39c9ff 58%,#8b5cf6);color:#05121a;border:0;
+    box-shadow:0 10px 26px rgba(70,245,207,.26);
+  }
+  .btn.armed{
+    background:linear-gradient(135deg,#ff6fa5,#ff5a72);color:#12040a;border:0;
+    box-shadow:0 10px 26px rgba(255,90,114,.35);
+  }
+  .btn.icon{padding:11px 13px;font-size:17px;}
+  .roomPick{display:flex;gap:6px;align-items:center;}
+  .roomPick input{
+    width:clamp(90px,8vw,140px);background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.14);
+    border-radius:12px;padding:10px 12px;color:#eafff9;font-family:inherit;font-size:clamp(12px,.95vw,15px);
+    font-weight:800;outline:0;
+  }
+  .roomPick input:focus{border-color:rgba(70,245,207,.6);box-shadow:0 0 0 3px rgba(70,245,207,.10);}
+  .help{
+    margin:0 0 0 auto;font-size:clamp(9px,.7vw,12px);color:#7f9aae;font-weight:600;line-height:1.35;text-align:right;
+  }
+
+  /* ---------------- 좁은 화면(노트북 세로 등) ---------------- */
+  @media (max-width:980px){
+    #app{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr) auto auto;padding:10px;}
+    aside{flex-direction:row;grid-row:3;overflow:hidden;}
+    .qrCard{width:190px;flex:0 0 auto;}
+    .boardCard{flex:1;min-height:0;}
+    footer{grid-row:4;}
+    .help{display:none;}
+  }
+  @media (max-width:640px){
+    .stats .stat{min-width:52px;padding:5px 7px;}
+    .conn{display:none;}
+    aside{display:none;}
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div class="brand">
+      <span class="tag">관전 · 진행자 화면</span>
+      <h1>SNAKE WAR<span>스네이크워</span></h1>
+    </div>
+    <div class="roomBox">
+      <span class="lbl">방 코드</span>
+      <b id="roomBig">1반</b>
+    </div>
+    <div class="stats">
+      <div class="stat"><b id="playerCnt">0</b><span>참가자</span></div>
+      <div class="stat"><b id="botCnt">0</b><span>AI 봇</span></div>
+      <div class="stat"><b id="aliveCnt">0</b><span>생존</span></div>
+      <div class="stat round"><b id="roundNum">1</b><span>라운드</span></div>
+      <div class="conn" id="conn"><i></i><span id="connText">연결 중…</span></div>
+    </div>
+  </header>
+
+  <main id="stage">
+    <canvas id="arena"></canvas>
+    <div id="emptyHint" class="emptyHint">학생들이 접속하기를 기다리는 중 · QR을 찍고 닉네임을 입력하면 바로 입장합니다</div>
+    <div id="banner" class="banner"></div>
+  </main>
+
+  <aside>
+    <section class="card qrCard">
+      <p class="cardTitle">휴대폰으로 접속</p>
+      <div class="qrFrame"><img id="qrImg" alt="이 방으로 바로 입장하는 QR 코드" /></div>
+      <p class="qrRoom">방 코드 <b id="qrRoom">1반</b></p>
+      <p class="qrUrl" id="joinUrl">-</p>
+    </section>
+    <section class="card boardCard">
+      <p class="cardTitle">LIVE TOP 5</p>
+      <ol id="board" class="board"></ol>
+      <p class="boardFoot" id="boardFoot">참가자가 없습니다</p>
+    </section>
+  </aside>
+
+  <footer>
+    <div class="ctrl">
+      <button id="roundBtn" class="btn primary" type="button">새 라운드 시작</button>
+      <button id="botsBtn" class="btn" type="button">AI 봇 끄기</button>
+      <button id="fullBtn" class="btn icon" type="button" title="전체 화면 (F)">⛶</button>
+    </div>
+    <div class="roomPick">
+      <input id="roomInput" type="text" maxlength="16" placeholder="방 코드" autocomplete="off" />
+      <button id="roomGo" class="btn" type="button">방 바꾸기</button>
+    </div>
+    <p class="help">진행자 화면은 관전 전용입니다 · 진행자는 뱀으로 등장하지 않아 점수·충돌에 영향을 주지 않습니다</p>
+  </footer>
+</div>
+<script src="/host.js"></script>
+</body>
+</html>

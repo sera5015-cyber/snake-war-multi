@@ -11,7 +11,9 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const QRCode = require('qrcode');
 const { WebSocketServer } = require('ws');
+const VERSION = require('./package.json').version;
 
 /* ---------------------------------------------------------------- 기본 설정 */
 
@@ -47,7 +49,10 @@ const CFG = {
   foodHalfH: 900,
   joinTimeoutMs: 15000,     // 접속만 하고 입장하지 않은 소켓 정리
   emptyRoomTtlMs: 60000,    // 빈 방 유지 시간
-  respawnDelayMs: 1000      // 사람 플레이어 자동 부활 (사망 후 1초)
+  respawnDelayMs: 1000,     // 사람 플레이어 자동 부활 (사망 후 1초)
+  hostTickDiv: 2,           // 진행자(관전) 화면 스냅샷 주기: 2틱 = 10Hz
+  maxHosts: 4,              // 방 하나에 붙을 수 있는 진행자 화면 수
+  hostIdleMs: 1000          // 참가자가 없는 방에서도 진행자 화면에 보내는 갱신 주기
 };
 
 // 뱀 스킨(색) — 클라이언트도 welcome 메시지로 같은 목록을 받는다
@@ -72,7 +77,7 @@ const BOT_COLOR_BASE = 5; // 봇은 5번 이후 색부터 배정
 function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
 function normAngle(a) { while (a > Math.PI) a -= TAU; while (a < -Math.PI) a += TAU; return a; }
 function rand(a, b) { return a + Math.random() * (b - a); }
-function toInt(v, def) { const n = Number(v); return Number.isFinite(n) ? Math.round(n) : def; }
+function toInt(v, def) { if (v == null || v === '') return def; const n = Number(v); return Number.isFinite(n) ? Math.round(n) : def; }
 
 function sanitizeName(raw) {
   let s = String(raw == null ? '' : raw);
@@ -109,18 +114,35 @@ function getRoom(code) {
     room = {
       code,
       snakes: new Map(),
+      hosts: new Map(),   // 진행자(관전 전용) 화면 소켓: id -> ws
       food: [],
       tick: 0,
       botsEnabled: true,
+      round: 1,           // 라운드 번호 (진행자 화면의 '새 라운드' 마다 +1)
       createdAt: Date.now(),
       emptySince: null,
+      lastHostAt: 0,      // 참가자가 없을 때 진행자 화면 갱신 시각
       every: 1,        // 스냅샷 전송 주기(틱)
       simMs: 0,        // 시뮬레이션 소요 시간(EMA)
       bcastMs: 0       // 브로드캐스트 소요 시간(EMA)
     };
     rooms.set(code, room);
+    // 진행자 화면이 먼저 열린 방이라도 아레나가 비어 보이지 않게 먹이를 미리 깔아 둔다
+    topUpFood(room);
   }
   return room;
+}
+
+function countHosts(room) {
+  let n = 0;
+  for (const ws of room.hosts.values()) if (ws.readyState === 1) n++;
+  return n;
+}
+
+function countBots(room) {
+  let n = 0;
+  for (const s of room.snakes.values()) if (s.kind === 'bot') n++;
+  return n;
 }
 
 /* ------------------------------------------------------------------ 먹이 */
@@ -625,11 +647,19 @@ function buildSnapshot(room, viewer, now, board, mini, humanCount, myRank, alive
   });
 }
 
-function broadcast(room, now) {
+function liveRanking(room) {
   const alive = [];
   for (const s of room.snakes.values()) if (s.alive) alive.push(s);
   const sorted = alive.slice().sort((a, b) => b.score - a.score);
   const board = sorted.slice(0, 5).map((s) => ({ i: s.id, n: s.name, sc: Math.round(s.score), c: s.colorIdx }));
+  return { alive, sorted, board };
+}
+
+function broadcast(room, now, rank) {
+  const r = rank || liveRanking(room);
+  const alive = r.alive;
+  const sorted = r.sorted;
+  const board = r.board;
   const rankOf = new Map();
   for (let i = 0; i < sorted.length; i++) rankOf.set(sorted[i].id, i + 1);
   const mini = [];
@@ -650,6 +680,92 @@ function broadcast(room, now) {
     const msg = buildSnapshot(room, s, now, board, mini, humanCount, myRank, aliveCount);
     try { ws.send(msg); } catch (e) { /* 끊긴 소켓은 close 이벤트에서 정리 */ }
   }
+}
+
+/* ---------------------------------------------------- 진행자(관전) 화면 스냅샷 */
+
+/* 진행자 화면은 카메라 기준으로 잘라 보내지 않고 아레나 전체를 한 번에 본다.
+ * 진행자 자신은 뱀을 만들지 않으므로 이 스냅샷에는 진행자의 뱀이 없다. */
+function buildHostSnapshot(room, now, rank) {
+  const r = rank || liveRanking(room);
+
+  const snakes = [];
+  for (const s of room.snakes.values()) {
+    if (!s.alive) continue;
+    const step = s.segs.length > 72 ? 3 : (s.segs.length > 36 ? 2 : 1);
+    const one = serializeSnake(s, now, step);
+    one.ln = s.segs.length;
+    snakes.push(one);
+  }
+
+  // 먹이도 아레나 전체 범위를 그대로 보낸다 (관전 화면은 맵 전체가 화면에 들어온다)
+  const food = [];
+  for (let i = 0; i < room.food.length; i++) {
+    const f = room.food[i];
+    food.push(Math.round(f.x), Math.round(f.y), f.big ? 10 : 7, f.ci);
+  }
+
+  // 참가자 명단 (사람만) — 진행자 화면의 참가자 패널/이름표에 쓴다
+  const players = [];
+  for (const s of room.snakes.values()) {
+    if (s.kind !== 'player') continue;
+    players.push({ i: s.id, n: s.name, c: s.colorIdx, sc: Math.round(s.score), al: s.alive ? 1 : 0, ln: s.segs.length });
+  }
+  players.sort((a, b) => b.sc - a.sc);
+
+  return JSON.stringify({
+    t: 's',
+    host: 1,
+    k: room.tick,
+    w: CFG.worldW,
+    h: CFG.worldH,
+    n: countPlayers(room),
+    tp: room.snakes.size,
+    bn: countBots(room),
+    ac: r.alive.length,
+    rd: room.round,
+    bt: room.botsEnabled ? 1 : 0,
+    b: r.board,
+    pl: players,
+    s: snakes,
+    f: food,
+    ts: now,
+    iv: CFG.tickMs * CFG.hostTickDiv
+  });
+}
+
+function broadcastHost(room, now, rank) {
+  if (!room.hosts.size) return;
+  let msg = null;
+  try { msg = buildHostSnapshot(room, now, rank); } catch (e) { console.error('[host snapshot error]', room.code, e); return; }
+  for (const ws of room.hosts.values()) {
+    if (ws.readyState !== 1) continue;
+    try { ws.send(msg); } catch (e) { /* close 이벤트에서 정리 */ }
+  }
+}
+
+function broadcastNotice(room, text) {
+  const msg = JSON.stringify({ t: 'notice', msg: text, rd: room.round });
+  for (const s of room.snakes.values()) {
+    if (s.kind !== 'player' || !s.ws || s.ws.readyState !== 1) continue;
+    try { s.ws.send(msg); } catch (e) { /* 무시 */ }
+  }
+  for (const ws of room.hosts.values()) {
+    if (ws.readyState !== 1) continue;
+    try { ws.send(msg); } catch (e) { /* 무시 */ }
+  }
+}
+
+/* 진행자 화면의 '새 라운드' — 모든 뱀(사람·봇)을 새 위치에서 다시 시작하고 먹이를 새로 깐다 */
+function startNewRound(room) {
+  const now = Date.now();
+  room.round = (room.round || 1) + 1;
+  room.food.length = 0;
+  topUpFood(room);
+  for (const s of room.snakes.values()) respawnSnake(room, s, now);
+  ensureBots(room);
+  broadcastNotice(room, 'ROUND ' + room.round + ' 시작!');
+  broadcastHost(room, now);
 }
 
 /* ------------------------------------------------------------------ 룸 루프 */
@@ -690,24 +806,80 @@ function stepRoom(room, now) {
   if (load > 30 && room.every < 3) room.every += 1;
   else if (load < 18 && room.every > 1) room.every -= 1;
 
-  // 스냅샷은 기본 매 틱(20Hz), 부하가 크면 1/2, 1/3 주기로 줄인다
-  if (room.tick % room.every === 0) {
-    const b0 = Date.now();
-    broadcast(room, now);
-    room.bcastMs = (room.bcastMs || 0) * 0.85 + (Date.now() - b0) * 0.15;
+  // 스냅샷은 기본 매 틱(20Hz), 부하가 끌면 1/2, 1/3 주기로 줄인다
+  const sendPlayers = room.tick % room.every === 0;
+  const sendHosts = room.hosts.size > 0 && room.tick % CFG.hostTickDiv === 0;
+  if (sendPlayers || sendHosts) {
+    const rank = liveRanking(room);
+    if (sendPlayers) {
+      const b0 = Date.now();
+      broadcast(room, now, rank);
+      room.bcastMs = (room.bcastMs || 0) * 0.85 + (Date.now() - b0) * 0.15;
+    }
+    // 진행자 화면은 10Hz로 아레나 전체를 보낸다
+    if (sendHosts) broadcastHost(room, now, rank);
   }
 }
 
 function cleanupRooms(now) {
   for (const [code, room] of rooms) {
     const humans = countPlayers(room);
-    if (humans === 0) {
+    // 진행자 화면만 남아 있는 방은 지우지 않는다 (프로젝터에 방 코드·QR이 계속 떠 있어야 한다)
+    if (humans === 0 && room.hosts.size === 0) {
       if (room.emptySince == null) room.emptySince = now;
       else if (now - room.emptySince > CFG.emptyRoomTtlMs) rooms.delete(code);
     } else {
       room.emptySince = null;
     }
   }
+}
+
+/* ------------------------------------------------------------------ QR */
+
+const qrCache = new Map();   // '방코드|기본주소|크기' -> PNG Buffer
+
+function baseUrlOf(req) {
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim() || 'http';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost').split(',')[0].trim();
+  return proto + '://' + host;
+}
+
+function sendPng(res, buf) {
+  res.writeHead(200, {
+    'Content-Type': 'image/png',
+    'Content-Length': buf.length,
+    'Cache-Control': 'public, max-age=300',
+    'Access-Control-Allow-Origin': '*'
+  });
+  res.end(buf);
+}
+
+/* 학생이 찍으면 그 방 코드로 바로 입장하는 QR 이미지 */
+function handleQr(req, res, url) {
+  const code = sanitizeRoom(url.searchParams.get('room'));
+  const size = clamp(toInt(url.searchParams.get('size'), 560), 160, 1200);
+  const base = baseUrlOf(req);
+  const joinUrl = base + '/?room=' + encodeURIComponent(code);
+  const key = code + '|' + base + '|' + size;
+
+  const cached = qrCache.get(key);
+  if (cached) { sendPng(res, cached); return; }
+
+  QRCode.toBuffer(joinUrl, {
+    type: 'png',
+    width: size,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+    color: { dark: '#06131c', light: '#ffffff' }
+  }, (err, buf) => {
+    if (err) {
+      sendJson(res, 500, { ok: false, error: 'qr_failed', message: String(err && err.message || err) });
+      return;
+    }
+    if (qrCache.size > 60) qrCache.clear();
+    qrCache.set(key, buf);
+    sendPng(res, buf);
+  });
 }
 
 /* ------------------------------------------------------------------ 정적 파일 */
@@ -773,17 +945,22 @@ const server = http.createServer((req, res) => {
 
   if (pathname === '/health' || pathname === '/healthz') {
     let players = 0;
+    let hosts = 0;
     let snakes = 0;
     for (const room of rooms.values()) {
       players += countPlayers(room);
+      hosts += countHosts(room);
       snakes += room.snakes.size;
     }
     sendJson(res, 200, {
       ok: true,
       service: 'snake-war-multi',
+      version: VERSION,
+      hostMode: true,
       uptimeSec: Math.round((Date.now() - startedAt) / 1000),
       rooms: rooms.size,
       players,
+      hosts,
       snakes,
       tick: CFG.tickMs,
       tickMsAvg: Math.round(tickMsEma * 10) / 10,
@@ -792,12 +969,24 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (pathname === '/api/qr') {
+    handleQr(req, res, url);
+    return;
+  }
+
   if (pathname === '/api/rooms') {
     const list = [];
     for (const room of rooms.values()) {
-      list.push({ code: room.code, players: countPlayers(room), snakes: room.snakes.size, bots: room.snakes.size - countPlayers(room) });
+      list.push({
+        code: room.code,
+        players: countPlayers(room),
+        hosts: countHosts(room),
+        snakes: room.snakes.size,
+        bots: countBots(room),
+        round: room.round
+      });
     }
-    list.sort((a, b) => b.players - a.players);
+    list.sort((a, b) => (b.players + b.hosts) - (a.players + a.hosts));
     sendJson(res, 200, { ok: true, rooms: list });
     return;
   }
@@ -866,11 +1055,64 @@ function handleJoin(ws, msg) {
 function handleInput(ws, msg) {
   const meta = ws.meta;
   if (!meta || !meta.room) return;
+  if (meta.host) return;   // 진행자 화면은 관전 전용 — 조종할 뱀이 없다
   const s = meta.room.snakes.get(meta.id);
   if (!s || !s.alive) return;
   const a = Number(msg.a);
   if (Number.isFinite(a)) s.targetAngle = normAngle(a);
   s.boosting = !!msg.b;
+}
+
+/* ---------------------------------------------------------------- 진행자(관전) */
+
+let hostSeq = 1;
+
+/* 진행자 화면은 뱀을 만들지 않고 방에 붙어 아레나 전체를 관전한다.
+ * 킬/충돌/점수/인원 수에 전혀 영향을 주지 않는다. */
+function handleHost(ws, msg) {
+  if (ws.meta && ws.meta.room) { wsSend(ws, { t: 'err', msg: '이미 방에 접속했어요.' }); return; }
+
+  const code = sanitizeRoom(msg.room);
+  const room = getRoom(code);
+  if (room.hosts.size >= CFG.maxHosts) {
+    wsSend(ws, { t: 'err', code: 'host_full', msg: '진행자 화면이 이미 ' + CFG.maxHosts + '개 열려 있어요.' });
+    return;
+  }
+
+  const id = 'h' + (hostSeq++);
+  room.hosts.set(id, ws);
+  room.emptySince = null;
+  ws.meta = { room, id, host: true, joinedAt: Date.now() };
+
+  wsSend(ws, {
+    t: 'welcome',
+    host: true,
+    id,
+    room: room.code,
+    name: '진행자',
+    round: room.round,
+    world: { w: CFG.worldW, h: CFG.worldH },
+    tickMs: CFG.tickMs,
+    palette: { snake: COLORS, food: FOOD_COLORS },
+    bots: room.botsEnabled
+  });
+  broadcastHost(room, Date.now());
+}
+
+function handleHostCmd(ws, msg) {
+  const meta = ws.meta;
+  if (!meta || !meta.room || !meta.host) return;
+  const room = meta.room;
+
+  if (msg.cmd === 'reset') {
+    startNewRound(room);
+  } else if (msg.cmd === 'bots') {
+    room.botsEnabled = !!msg.on;
+    ensureBots(room);
+    broadcastHost(room, Date.now());
+  } else if (msg.cmd === 'state') {
+    broadcastHost(room, Date.now());
+  }
 }
 
 function handleDev(ws, msg) {
@@ -936,6 +1178,8 @@ wss.on('connection', (ws, req) => {
 
     switch (msg.t) {
       case 'join': handleJoin(ws, msg); break;
+      case 'host': handleHost(ws, msg); break;
+      case 'hostcmd': handleHostCmd(ws, msg); break;
       case 'in': handleInput(ws, msg); break;
       case 'leave': ws.close(1000, 'leave'); break;
       case 'ping': wsSend(ws, { t: 'pong', ts: now }); break;
@@ -947,6 +1191,11 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     const meta = ws.meta;
     if (!meta || !meta.room) return;
+    if (meta.host) {
+      meta.room.hosts.delete(meta.id);
+      if (countPlayers(meta.room) === 0) meta.room.emptySince = Date.now();
+      return;
+    }
     meta.room.snakes.delete(meta.id);
     if (countPlayers(meta.room) === 0) meta.room.emptySince = Date.now();
   });
@@ -978,7 +1227,14 @@ function tick() {
   const now = Date.now();
   const t0 = Date.now();
   for (const room of rooms.values()) {
-    if (countPlayers(room) === 0) continue;   // 사람이 없는 방은 멈춰 둔다
+    if (countPlayers(room) === 0) {
+      // 사람이 없는 방은 시뮬레이션을 멈추되, 진행자 화면에는 1초에 한 번 상태를 보내 준다
+      if (room.hosts.size && now - (room.lastHostAt || 0) >= CFG.hostIdleMs) {
+        room.lastHostAt = now;
+        broadcastHost(room, now);
+      }
+      continue;
+    }
     try { stepRoom(room, now); } catch (e) { console.error('[room error]', room.code, e); }
   }
   cleanupRooms(now);

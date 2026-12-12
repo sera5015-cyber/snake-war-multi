@@ -108,6 +108,11 @@
   .opt input{width:18px;height:18px;accent-color:#46f5cf;cursor:pointer;flex:0 0 18px;}
   .opt b{display:block;color:#dfeef2;font-size:12.5px;font-weight:800;margin-bottom:1px;}
   #joinBtn{width:100%;margin-top:16px;padding:17px;border-radius:16px;font-weight:800;}
+  #hostBtn{
+    width:100%;margin-top:8px;padding:12px;border-radius:13px;
+    font-size:13.5px;font-weight:800;letter-spacing:.2px;
+  }
+  .hostHint{margin:8px 0 0;font-size:11px;line-height:1.45;color:#6f8899;text-align:center;}
   #lobbyMsg{
     min-height:20px;margin-top:10px;font-size:12.5px;font-weight:700;line-height:1.45;
     color:#7f9aae;
@@ -322,6 +327,8 @@
     </label>
 
     <button id="joinBtn" class="btn primary" type="button">입장하기</button>
+    <button id="hostBtn" class="btn ghost" type="button">📺 진행자 화면으로 열기 (프로젝터)</button>
+    <p class="hostHint">수업 진행용 · 접속 QR과 아레나 전체 관전, 실시간 순위표가 새 창에 열립니다</p>
     <p id="lobbyMsg"></p>
 
     <div class="howto">
@@ -621,6 +628,11 @@
     }
     if (d.t === 's') {
       onSnapshot(d);
+      return;
+    }
+    if (d.t === 'notice') {
+      hideDead();
+      showToast(d.msg || '새 라운드 시작!');
       return;
     }
     if (d.t === 'pong' || d.t === 'hello' || d.t === 'ok' || d.t === 'dev') return;
@@ -1420,6 +1432,13 @@
     }
   }
 
+  function openHost() {
+    var room = ((elRoom && elRoom.value) || '').trim() || '1반';
+    var url = '/host.html?room=' + encodeURIComponent(room.slice(0, 16));
+    if (typeof window.open === 'function') window.open(url, '_blank');
+    else location.href = url;
+  }
+
   function tryJoin() {
     if (state.phase === 'connecting') return;
     var name = (elName.value || '').trim();
@@ -1440,6 +1459,7 @@
 
   function bindUi() {
     if (elJoin) elJoin.addEventListener('click', tryJoin);
+    if ($('hostBtn')) $('hostBtn').addEventListener('click', function (e) { e.preventDefault(); openHost(); });
     if (elRoom) elRoom.addEventListener('input', markChips);
     if (elRoom) elRoom.addEventListener('keydown', function (e) { if (e.key === 'Enter') tryJoin(); });
     if (elName) elName.addEventListener('keydown', function (e) { if (e.key === 'Enter') tryJoin(); });
@@ -1534,13 +1554,20 @@
   }
 
   function boot() {
+    var q = readQuery();
+
+    // ?mode=host 로 열면 진행자(관전) 화면으로 넘긴다 (/?room=1반&mode=host 주소도 그대로 동작)
+    if (q.mode === 'host') {
+      var hostUrl = '/host.html' + (q.room ? '?room=' + encodeURIComponent(q.room) : '');
+      if (typeof location.replace === 'function') { location.replace(hostUrl); return; }
+      if (typeof location.assign === 'function') { location.assign(hostUrl); return; }
+    }
+
     resize();
     buildSkinList();
     buildRoomChips();
     bindUi();
     updateSoundButtons();
-
-    var q = readQuery();
     var savedName = '';
     var savedSkin = 0;
     var savedRoom = '';
